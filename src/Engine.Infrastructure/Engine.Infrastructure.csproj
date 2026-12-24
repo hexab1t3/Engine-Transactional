@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Engine.Application/Engine.Application.csproj" />
+    <PackageReference Include="Npgsql" Version="9.0.3" />
+    <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
+  </ItemGroup>
+</Project>
