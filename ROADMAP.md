@@ -5,7 +5,7 @@ Motor de transferencias que no duplica ni pierde dinero.
 Un avance a la vez: código, pruebas y README al día. Se marca solo cuando está en la rama principal con las pruebas en verde.
 
 - [x] 1. Transferencias idempotentes, bloqueo pesimista, libro mayor, API y pruebas de concurrencia
-- [ ] 2. Tabla outbox y publicación a RabbitMQ
+- [x] 2. Tabla outbox y publicación a RabbitMQ
 - [ ] 3. Consumidor de RabbitMQ con prueba de mensaje repetido
 - [ ] 4. Reintentos con espera exponencial y cola de mensajes muertos
 - [ ] 5. Redis como caché de respuestas idempotentes
@@ -17,4 +17,5 @@ Un avance a la vez: código, pruebas y README al día. Se marca solo cuando est�
 
 ## Notas para continuar
 
-- Ninguna.
+- Avance 3: el consumidor lee la cola `tx.process` (evento `transfer.submitted`). Debe liquidar la transferencia indicada, no la siguiente pendiente, e ignorar un `MessageId` repetido. Hoy nadie consume esa cola, así que crece; el worker sigue tomando pendientes de PostgreSQL.
+- Las pruebas necesitan PostgreSQL (`ENGINE_TEST_PG`) y RabbitMQ (`ENGINE_TEST_RABBIT`).

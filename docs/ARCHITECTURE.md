@@ -30,10 +30,13 @@ graph TD
 | API de ingesta y consulta | Hecha |
 | Idempotencia | Hecha en PostgreSQL con restricción `UNIQUE`; Redis entrará como caché, no como fuente de verdad |
 | Worker con bloqueo pesimista y libro mayor | Hecho; hoy toma los pendientes con `FOR UPDATE SKIP LOCKED` |
-| RabbitMQ, reintentos y DLQ | Pendiente |
+| Publicación a RabbitMQ con buzón de salida (outbox) | Hecha |
+| Consumidor de RabbitMQ, reintentos y DLQ | Pendiente |
 
 ## 3. Decisiones
 
 - **Orden de bloqueo por id.** Dos transferencias cruzadas (A→B y B→A) piden los candados en el mismo orden, así que no se traban entre sí.
 - **La base de datos decide la idempotencia.** Si dos reintentos llegan al mismo tiempo, la restricción `UNIQUE` deja pasar uno y el otro recibe la transferencia original.
 - **Partida doble.** Cada transferencia completada escribe un cargo y un abono. El saldo de una cuenta se puede reconstruir y auditar desde `ledger_entries`.
+- **Buzón de salida.** Guardar en PostgreSQL y publicar en RabbitMQ son dos sistemas: si el proceso muere entre los dos, se pierde un aviso o se anuncia algo que no pasó. Por eso el evento se guarda en la tabla `outbox` dentro de la misma transacción, y un relevo lo publica después y espera la confirmación del broker.
+- **Entrega al menos una vez.** Si el proceso muere justo después de la confirmación, el evento se publica otra vez con el mismo `MessageId`. Quien lo recibe debe ignorar los repetidos.

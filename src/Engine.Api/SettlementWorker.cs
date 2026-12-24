@@ -2,7 +2,7 @@ using Engine.Application;
 
 namespace Engine.Api;
 
-/// <summary>Procesa pendientes en segundo plano. RabbitMQ lo reemplazará como disparador (ver roadmap).</summary>
+/// <summary>Procesa pendientes en segundo plano. Un consumidor de RabbitMQ lo reemplazará (ver ROADMAP).</summary>
 public sealed class SettlementWorker(TransferService service, ILogger<SettlementWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

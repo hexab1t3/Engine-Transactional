@@ -20,14 +20,23 @@ public sealed class PostgresTransferStore(NpgsqlDataSource db) : ITransferStore
     public async Task<SubmitResult> SubmitAsync(Transfer t, Guid key, string hash, CancellationToken ct)
     {
         // La restricción UNIQUE decide quién gana cuando llegan dos reintentos al mismo tiempo.
+        // Es una sola instrucción: la transferencia y su evento se guardan juntos, y un reintento no crea ninguno.
+        var submitted = OutboxEvent.From(t);
         await using var insert = db.CreateCommand("""
-            INSERT INTO transfers (id, idempotency_key, request_hash, source_account_id, destination_account_id,
-                                   amount, currency, status, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'Pending', $8, $8)
-            ON CONFLICT (idempotency_key) DO NOTHING
+            WITH created AS (
+                INSERT INTO transfers (id, idempotency_key, request_hash, source_account_id, destination_account_id,
+                                       amount, currency, status, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 'Pending', $8, $8)
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING created_at)
+            INSERT INTO outbox (event_id, type, payload, occurred_at)
+            SELECT $9, $10, $11::jsonb, created_at FROM created
             """);
         foreach (var value in new object[]
-                 { t.Id, key, hash, t.SourceAccountId, t.DestinationAccountId, t.Amount.Amount, t.Amount.Currency, t.CreatedAt })
+                 {
+                     t.Id, key, hash, t.SourceAccountId, t.DestinationAccountId, t.Amount.Amount, t.Amount.Currency,
+                     t.CreatedAt, submitted.Id, submitted.Type, submitted.Payload
+                 })
             insert.Parameters.Add(new NpgsqlParameter { Value = value });
 
         if (await insert.ExecuteNonQueryAsync(ct) == 1)
@@ -73,6 +82,10 @@ public sealed class PostgresTransferStore(NpgsqlDataSource db) : ITransferStore
         await ExecuteAsync(connection, tx,
             "UPDATE transfers SET status = $2, failure_reason = $3, updated_at = $4 WHERE id = $1", ct,
             transfer.Id, transfer.Status.ToString(), (object?)transfer.FailureReason ?? DBNull.Value, transfer.UpdatedAt);
+        var settled = OutboxEvent.From(transfer);
+        await ExecuteAsync(connection, tx,
+            "INSERT INTO outbox (event_id, type, payload, occurred_at) VALUES ($1, $2, $3::jsonb, $4)", ct,
+            settled.Id, settled.Type, settled.Payload, settled.OccurredAt);
         await tx.CommitAsync(ct);
         return transfer;
     }

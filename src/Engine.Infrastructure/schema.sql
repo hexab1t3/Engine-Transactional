@@ -30,3 +30,16 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
     created_at   timestamptz NOT NULL,
     UNIQUE (transfer_id, account_id)
 );
+
+-- Buzón de salida: el evento se guarda en la misma transacción que el cambio que anuncia.
+-- Si RabbitMQ está caído, el evento espera aquí y no se pierde.
+CREATE TABLE IF NOT EXISTS outbox (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_id      uuid NOT NULL UNIQUE,
+    type          text NOT NULL,
+    payload       jsonb NOT NULL,
+    occurred_at   timestamptz NOT NULL,
+    published_at  timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS ix_outbox_unpublished ON outbox (id) WHERE published_at IS NULL;

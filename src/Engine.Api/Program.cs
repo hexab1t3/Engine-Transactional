@@ -17,6 +17,13 @@ builder.Services.AddSingleton<ITransferStore>(sp => sp.GetRequiredService<Postgr
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<TransferService>();
 builder.Services.AddHostedService<SettlementWorker>();
+builder.Services.AddSingleton<IOutbox, PostgresOutbox>();
+// Sin RabbitMQ configurado la API funciona igual: los eventos se quedan en el buzón de salida.
+if (builder.Configuration.GetConnectionString("RabbitMq") is { Length: > 0 } rabbit)
+{
+    builder.Services.AddSingleton<IEventPublisher>(_ => new RabbitMqPublisher(new Uri(rabbit)));
+    builder.Services.AddHostedService<OutboxRelay>();
+}
 
 var app = builder.Build();
 await app.Services.GetRequiredService<PostgresTransferStore>().MigrateAsync();

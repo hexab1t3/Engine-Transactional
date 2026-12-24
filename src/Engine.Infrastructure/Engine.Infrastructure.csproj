@@ -2,6 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="../Engine.Application/Engine.Application.csproj" />
     <PackageReference Include="Npgsql" Version="9.0.3" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.3.1" />
     <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
   </ItemGroup>
 </Project>

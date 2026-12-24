@@ -9,10 +9,20 @@ services:
       test: ["CMD-SHELL", "pg_isready -U postgres -d engine"]
       interval: 2s
       retries: 15
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports: ["15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
   api:
     build: .
     environment:
       ConnectionStrings__Engine: Host=db;Username=postgres;Password=local-dev;Database=engine
+      ConnectionStrings__RabbitMq: amqp://guest:guest@rabbitmq:5672
     ports: ["8080:8080"]
     depends_on:
       db: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
