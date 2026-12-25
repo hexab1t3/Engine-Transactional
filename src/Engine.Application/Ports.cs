@@ -4,6 +4,8 @@ namespace Engine.Application;
 
 public sealed record SubmitResult(Transfer Transfer, bool Replayed);
 
+public enum SettleOutcome { Settled, AlreadySettled, NotFound }
+
 public interface ITransferStore
 {
     /// <summary>
@@ -19,4 +21,10 @@ public interface ITransferStore
     /// transacción. Devuelve la transferencia procesada, o null si no hay trabajo.
     /// </summary>
     Task<Transfer?> SettleNextAsync(Func<Transfer, Account?, Account?, bool> settle, CancellationToken ct);
+
+    /// <summary>
+    /// Igual que <see cref="SettleNextAsync"/>, pero con una transferencia concreta. Si otro proceso la tiene
+    /// bloqueada, espera a que termine. Devuelve null si no existe o si ya no está pendiente.
+    /// </summary>
+    Task<Transfer?> SettleAsync(Guid id, Func<Transfer, Account?, Account?, bool> settle, CancellationToken ct);
 }

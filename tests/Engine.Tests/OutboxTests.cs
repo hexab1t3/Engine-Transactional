@@ -2,17 +2,11 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Engine.Application;
 using Engine.Infrastructure;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
-using RabbitMQ.Client;
 
 namespace Engine.Tests;
 
 public class OutboxTests(PostgresFixture pg) : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
-    private static readonly Uri Rabbit = new(Environment.GetEnvironmentVariable("ENGINE_TEST_RABBIT")
-        ?? "amqp://guest:guest@localhost:5672");
     private readonly PostgresOutbox _outbox = new(pg.Db, TimeProvider.System);
 
     private sealed class FakePublisher(int failAfter = int.MaxValue) : IEventPublisher
@@ -106,37 +100,23 @@ public class OutboxTests(PostgresFixture pg) : IClassFixture<PostgresFixture>, I
     public async Task An_unreachable_broker_leaves_the_event_waiting()
     {
         await SubmitAsync();
-        await using var publisher = new RabbitMqPublisher(new Uri("amqp://guest:guest@localhost:1"));
+        await using var publisher = new RabbitMqPublisher(new(new Uri("amqp://guest:guest@localhost:1")));
         await Assert.ThrowsAnyAsync<Exception>(() => _outbox.RelayAsync(publisher, 100, default));
         Assert.Equal(1L, await PendingAsync());
     }
 
     [Fact]
-    public async Task The_api_delivers_a_persistent_message_to_a_real_rabbitmq()
+    public async Task A_published_event_arrives_as_a_persistent_message()
     {
-        await using var api = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b
-            .UseSetting("ConnectionStrings:Engine", pg.ConnectionString)
-            .UseSetting("ConnectionStrings:RabbitMq", Rabbit.ToString()));
-        var service = api.Services.GetRequiredService<TransferService>();
-        var submitted = await service.SubmitAsync(
-            new(Guid.NewGuid(), await pg.AccountAsync(50m), await pg.AccountAsync(0m), 20m, "MXN"));
+        await using var rabbit = new RabbitQueue();
+        await SubmitAsync();
+        await using var publisher = new RabbitMqPublisher(rabbit.Options);
+        Assert.Equal(1, await _outbox.RelayAsync(publisher, 100, default));
 
-        for (var i = 0; i < 200 && await PendingAsync() > 0; i++) await Task.Delay(50);
-        Assert.Equal(0, await PendingAsync());
-
-        await using var connection = await new ConnectionFactory { Uri = Rabbit }.CreateConnectionAsync();
-        await using var channel = await connection.CreateChannelAsync();
-        // La cola puede traer mensajes de corridas anteriores: se busca el de esta transferencia.
-        while (await channel.BasicGetAsync(RabbitMqPublisher.ProcessQueue, autoAck: true) is { } message)
-        {
-            var body = JsonDocument.Parse(message.Body).RootElement;
-            if (body.GetProperty("transaction_id").GetGuid() != submitted.Transfer.Id) continue;
-
-            Assert.True(message.BasicProperties.Persistent);
-            Assert.Equal(OutboxEvent.Submitted, message.BasicProperties.Type);
-            Assert.True(Guid.TryParse(message.BasicProperties.MessageId, out _));
-            return;
-        }
-        Assert.Fail("El mensaje no llegó a RabbitMQ");
+        var message = await rabbit.GetAsync();
+        Assert.NotNull(message);
+        Assert.True(message.BasicProperties.Persistent);
+        Assert.Equal(OutboxEvent.Submitted, message.BasicProperties.Type);
+        Assert.True(Guid.TryParse(message.BasicProperties.MessageId, out _));
     }
 }

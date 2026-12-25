@@ -6,7 +6,7 @@ Un avance a la vez: código, pruebas y README al día. Se marca solo cuando est�
 
 - [x] 1. Transferencias idempotentes, bloqueo pesimista, libro mayor, API y pruebas de concurrencia
 - [x] 2. Tabla outbox y publicación a RabbitMQ
-- [ ] 3. Consumidor de RabbitMQ con prueba de mensaje repetido
+- [x] 3. Consumidor de RabbitMQ con prueba de mensaje repetido
 - [ ] 4. Reintentos con espera exponencial y cola de mensajes muertos
 - [ ] 5. Redis como caché de respuestas idempotentes
 - [ ] 6. Reversos de transferencia con su asiento contable
@@ -17,5 +17,5 @@ Un avance a la vez: código, pruebas y README al día. Se marca solo cuando est�
 
 ## Notas para continuar
 
-- Avance 3: el consumidor lee la cola `tx.process` (evento `transfer.submitted`). Debe liquidar la transferencia indicada, no la siguiente pendiente, e ignorar un `MessageId` repetido. Hoy nadie consume esa cola, así que crece; el worker sigue tomando pendientes de PostgreSQL.
+- Avance 4: hoy `Delivery.Retry` regresa el mensaje a `tx.process` tras un segundo y sin límite, y `Delivery.Discard` lo borra. Falta contar intentos, alargar la espera y mandar los descartados a `tx.dlq`. Cambiar los argumentos de `tx.process` obliga a borrar la cola existente o a crear otra.
 - Las pruebas necesitan PostgreSQL (`ENGINE_TEST_PG`) y RabbitMQ (`ENGINE_TEST_RABBIT`).

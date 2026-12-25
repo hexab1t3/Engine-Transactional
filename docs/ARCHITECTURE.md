@@ -29,9 +29,10 @@ graph TD
 | :--- | :--- |
 | API de ingesta y consulta | Hecha |
 | Idempotencia | Hecha en PostgreSQL con restricción `UNIQUE`; Redis entrará como caché, no como fuente de verdad |
-| Worker con bloqueo pesimista y libro mayor | Hecho; hoy toma los pendientes con `FOR UPDATE SKIP LOCKED` |
+| Worker con bloqueo pesimista y libro mayor | Hecho; recibe el trabajo de RabbitMQ, o de PostgreSQL con `FOR UPDATE SKIP LOCKED` si no hay broker |
 | Publicación a RabbitMQ con buzón de salida (outbox) | Hecha |
-| Consumidor de RabbitMQ, reintentos y DLQ | Pendiente |
+| Consumidor de RabbitMQ que tolera mensajes repetidos | Hecho |
+| Reintentos con espera exponencial y DLQ | Pendiente |
 
 ## 3. Decisiones
 
@@ -40,3 +41,5 @@ graph TD
 - **Partida doble.** Cada transferencia completada escribe un cargo y un abono. El saldo de una cuenta se puede reconstruir y auditar desde `ledger_entries`.
 - **Buzón de salida.** Guardar en PostgreSQL y publicar en RabbitMQ son dos sistemas: si el proceso muere entre los dos, se pierde un aviso o se anuncia algo que no pasó. Por eso el evento se guarda en la tabla `outbox` dentro de la misma transacción, y un relevo lo publica después y espera la confirmación del broker.
 - **Entrega al menos una vez.** Si el proceso muere justo después de la confirmación, el evento se publica otra vez con el mismo `MessageId`. Quien lo recibe debe ignorar los repetidos.
+- **El estado de la transferencia detecta los repetidos.** No hay tabla de mensajes vistos: el consumidor busca la transferencia pendiente con `FOR UPDATE` y, si otro mensaje igual la está liquidando, espera y luego ya no la encuentra pendiente. También cubre dos mensajes con `MessageId` distinto para la misma transferencia.
+- **Confirmar al final.** El mensaje se confirma después del `COMMIT`. Si el proceso muere en medio, RabbitMQ lo entrega otra vez y no pasa nada; confirmar antes podría dejar una transferencia sin liquidar.

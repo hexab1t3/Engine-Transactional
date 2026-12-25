@@ -60,13 +60,21 @@ public sealed class PostgresTransferStore(NpgsqlDataSource db) : ITransferStore
         return await reader.ReadAsync(ct) ? Map(reader) : null;
     }
 
-    public async Task<Transfer?> SettleNextAsync(Func<Transfer, Account?, Account?, bool> settle, CancellationToken ct)
+    // SKIP LOCKED permite tener varios workers sin que dos tomen la misma transferencia.
+    public Task<Transfer?> SettleNextAsync(Func<Transfer, Account?, Account?, bool> settle, CancellationToken ct) =>
+        SettleAsync("status = 'Pending' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED", [], settle, ct);
+
+    // Sin SKIP LOCKED: el segundo de dos mensajes iguales espera al primero y luego ya no la encuentra pendiente.
+    public Task<Transfer?> SettleAsync(Guid id, Func<Transfer, Account?, Account?, bool> settle, CancellationToken ct) =>
+        SettleAsync("id = $1 AND status = 'Pending' FOR UPDATE", [id], settle, ct);
+
+    private async Task<Transfer?> SettleAsync(string claim, object[] claimArgs,
+        Func<Transfer, Account?, Account?, bool> settle, CancellationToken ct)
     {
         await using var connection = await db.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
 
-        // SKIP LOCKED permite tener varios workers sin que dos tomen la misma transferencia.
-        var transfer = await ClaimAsync(connection, tx, ct);
+        var transfer = await ClaimAsync(connection, tx, claim, claimArgs, ct);
         if (transfer is null) return null;
 
         var accounts = await LockAccountsAsync(connection, tx, transfer, ct);
@@ -90,12 +98,11 @@ public sealed class PostgresTransferStore(NpgsqlDataSource db) : ITransferStore
         return transfer;
     }
 
-    private static async Task<Transfer?> ClaimAsync(NpgsqlConnection c, NpgsqlTransaction tx, CancellationToken ct)
+    private static async Task<Transfer?> ClaimAsync(NpgsqlConnection c, NpgsqlTransaction tx, string claim,
+        object[] args, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand($"""
-            SELECT {Columns} FROM transfers WHERE status = 'Pending'
-            ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED
-            """, c, tx);
+        await using var command = new NpgsqlCommand($"SELECT {Columns} FROM transfers WHERE {claim}", c, tx);
+        foreach (var arg in args) command.Parameters.Add(new NpgsqlParameter { Value = arg });
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? Map(reader) : null;
     }

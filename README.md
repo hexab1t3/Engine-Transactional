@@ -11,9 +11,11 @@ Un cliente reintenta un cobro porque se cortó la red, o dos compras gastan el m
 ## Cómo lo resuelve
 
 1. `POST /v1/transactions` guarda la transferencia como pendiente y responde `202`. La llave `X-Idempotency-Key` es única en la base: un reintento recibe la transferencia original y no crea otra.
-2. Un worker toma pendientes con `FOR UPDATE SKIP LOCKED`, así varios workers trabajan sin repetirse.
-3. Bloquea las dos cuentas siempre en el mismo orden, mueve el saldo y escribe un cargo y un abono en el libro mayor. Todo pasa en una sola transacción.
-4. Cada transferencia nueva y cada resultado dejan un evento en la tabla `outbox`, dentro de la misma transacción. Un relevo los publica en RabbitMQ y los marca cuando el broker confirma. Si RabbitMQ se cae, los eventos esperan y nada se pierde.
+2. Cada transferencia nueva y cada resultado dejan un evento en la tabla `outbox`, dentro de la misma transacción. Un relevo los publica en RabbitMQ y los marca cuando el broker confirma. Si RabbitMQ se cae, los eventos esperan y nada se pierde.
+3. Un consumidor lee la cola `tx.process`, liquida la transferencia del mensaje y solo entonces lo confirma. Si el mismo mensaje llega otra vez, ve que la transferencia ya no está pendiente y no hace nada.
+4. Liquidar bloquea las dos cuentas siempre en el mismo orden, mueve el saldo y escribe un cargo y un abono en el libro mayor. Todo pasa en una sola transacción.
+
+Sin RabbitMQ configurado, un worker liquida los pendientes directo desde PostgreSQL con `FOR UPDATE SKIP LOCKED`.
 
 ## Qué está comprobado
 
@@ -23,6 +25,8 @@ Las pruebas corren contra PostgreSQL y RabbitMQ reales:
 - 50 cargos compiten por un saldo que alcanza para 10: pasan exactamente 10 y el saldo queda en cero.
 - La misma llave enviada 20 veces a la vez crea una sola transferencia y un solo evento.
 - 8 relevos a la vez publican 120 eventos sin repetir ni perder ninguno, y una falla a medio lote solo reenvía lo que faltaba.
+- El mismo mensaje entregado 10 veces mueve el dinero una sola vez.
+- Un consumidor que se cae después de liquidar y antes de confirmar no provoca un segundo cobro.
 
 Los objetivos de latencia y de transacciones por segundo del [PRD](docs/PRD.md) todavía no se han medido.
 
@@ -45,18 +49,17 @@ dotnet test
 | `src/Engine.Domain` | Dinero, cuentas y transferencias. Sin dependencias. |
 | `src/Engine.Application` | Casos de uso y puertos. |
 | `src/Engine.Infrastructure` | PostgreSQL con SQL directo (Npgsql) y RabbitMQ. |
-| `src/Engine.Api` | API HTTP, worker y relevo de eventos. |
+| `src/Engine.Api` | API HTTP, consumidor de la cola, worker y relevo de eventos. |
 | `tests/Engine.Tests` | Pruebas de dominio, concurrencia, eventos y API. |
 
 ## Límites actuales
 
 - La entrega de eventos es de al menos una vez: un evento se puede repetir con el mismo `MessageId`.
-- Todavía nadie consume la cola `tx.process`; el worker toma los pendientes desde PostgreSQL.
+- Si la base falla, el mensaje vuelve a la cola cada segundo, sin límite de intentos. Un mensaje que no se puede leer se registra y se descarta; todavía no hay cola de mensajes muertos.
 - Los eventos publicados no se borran de `outbox`.
 
 ## Lo que sigue
 
-- [ ] Consumir las transferencias desde RabbitMQ, ignorando mensajes repetidos
 - [ ] Reintentos con espera exponencial y cola de mensajes muertos
 - [ ] Redis como caché de respuestas idempotentes
 - [ ] Trazas y métricas con OpenTelemetry
