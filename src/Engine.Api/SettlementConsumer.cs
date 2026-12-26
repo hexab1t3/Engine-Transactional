@@ -53,7 +53,7 @@ public sealed class SettlementConsumer(TransferService service, RabbitMqConsumer
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
-            logger.LogError(e, "Falló la liquidación de {Id}; el mensaje vuelve a la cola", id);
+            logger.LogError(e, "Falló la liquidación de {Id}; intento {Attempt}", id, message.Attempt);
             return Delivery.Retry;
         }
     }

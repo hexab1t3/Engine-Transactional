@@ -10,7 +10,12 @@ public sealed class RabbitQueue : IAsyncDisposable
         ?? "amqp://guest:guest@localhost:5672";
 
     public RabbitMqOptions Options { get; } =
-        new(new Uri(Server), $"test.events.{Guid.NewGuid():N}", $"test.process.{Guid.NewGuid():N}");
+        new(new Uri(Server), $"test.events.{Guid.NewGuid():N}", $"test.process.{Guid.NewGuid():N}", $"test.dlq.{Guid.NewGuid():N}")
+        {
+            RetryDelays = [TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(400)]
+        };
+
+    public Task<BasicGetResult?> GetDeadAsync() => WithChannelAsync(c => c.BasicGetAsync(Options.DeadLetterQueue, autoAck: true));
 
     public Task<BasicGetResult?> GetAsync() => WithChannelAsync(c => c.BasicGetAsync(Options.ProcessQueue, autoAck: true));
 
@@ -19,7 +24,10 @@ public sealed class RabbitQueue : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await WithChannelAsync(async c =>
     {
-        await c.QueueDeleteAsync(Options.ProcessQueue);
+        // La API de las pruebas usa las esperas normales, así que también se borran esas colas.
+        foreach (var queue in Options.RetryDelays.Concat(new RabbitMqOptions(Options.Uri).RetryDelays).Select(d => $"{Options.ProcessQueue}.retry.{d.TotalMilliseconds}")
+                     .Append(Options.ProcessQueue).Append(Options.DeadLetterQueue))
+            await c.QueueDeleteAsync(queue);
         await c.ExchangeDeleteAsync(Options.Exchange);
         return true;
     });

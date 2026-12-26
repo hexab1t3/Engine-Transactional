@@ -12,7 +12,7 @@ Un cliente reintenta un cobro porque se cortó la red, o dos compras gastan el m
 
 1. `POST /v1/transactions` guarda la transferencia como pendiente y responde `202`. La llave `X-Idempotency-Key` es única en la base: un reintento recibe la transferencia original y no crea otra.
 2. Cada transferencia nueva y cada resultado dejan un evento en la tabla `outbox`, dentro de la misma transacción. Un relevo los publica en RabbitMQ y los marca cuando el broker confirma. Si RabbitMQ se cae, los eventos esperan y nada se pierde.
-3. Un consumidor lee la cola `tx.process`, liquida la transferencia del mensaje y solo entonces lo confirma. Si el mismo mensaje llega otra vez, ve que la transferencia ya no está pendiente y no hace nada.
+3. Un consumidor lee la cola `tx.process`, liquida la transferencia del mensaje y solo entonces lo confirma. Si el mismo mensaje llega otra vez, ve que la transferencia ya no está pendiente y no hace nada. Si la base falla, reintenta después de 1 s, 5 s, 30 s, 2 min y 10 min; si aun así no puede, aparta el mensaje en `tx.dlq`.
 4. Liquidar bloquea las dos cuentas siempre en el mismo orden, mueve el saldo y escribe un cargo y un abono en el libro mayor. Todo pasa en una sola transacción.
 
 Sin RabbitMQ configurado, un worker liquida los pendientes directo desde PostgreSQL con `FOR UPDATE SKIP LOCKED`.
@@ -27,6 +27,7 @@ Las pruebas corren contra PostgreSQL y RabbitMQ reales:
 - 8 relevos a la vez publican 120 eventos sin repetir ni perder ninguno, y una falla a medio lote solo reenvía lo que faltaba.
 - El mismo mensaje entregado 10 veces mueve el dinero una sola vez.
 - Un consumidor que se cae después de liquidar y antes de confirmar no provoca un segundo cobro.
+- Un mensaje que falla espera cada vez más, no detiene a los demás y termina en `tx.dlq` con el motivo. Uno que no se puede leer llega ahí sin reintentos.
 
 Los objetivos de latencia y de transacciones por segundo del [PRD](docs/PRD.md) todavía no se han medido.
 
@@ -55,12 +56,11 @@ dotnet test
 ## Límites actuales
 
 - La entrega de eventos es de al menos una vez: un evento se puede repetir con el mismo `MessageId`.
-- Si la base falla, el mensaje vuelve a la cola cada segundo, sin límite de intentos. Un mensaje que no se puede leer se registra y se descarta; todavía no hay cola de mensajes muertos.
+- Sacar mensajes de `tx.dlq` es manual, desde la consola de RabbitMQ. Mientras tanto, su transferencia sigue pendiente.
 - Los eventos publicados no se borran de `outbox`.
 
 ## Lo que sigue
 
-- [ ] Reintentos con espera exponencial y cola de mensajes muertos
 - [ ] Redis como caché de respuestas idempotentes
 - [ ] Trazas y métricas con OpenTelemetry
 - [ ] Prueba de carga con resultados publicados

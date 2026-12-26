@@ -134,8 +134,60 @@ public class ConsumerTests(PostgresFixture pg) : IClassFixture<PostgresFixture>,
             : Settlement().HandleAsync(message, ct));
 
         Assert.Equal([Delivery.Retry, Delivery.Done], seen.Select(s => s.Result));
+        Assert.Equal([1, 2], seen.Select(s => s.Message.Attempt));
+        Assert.All(seen, s => Assert.NotNull(s.Message.MessageId));
         await AssertMovedOnceAsync(transfer);
+        Assert.Null(await _rabbit.GetDeadAsync());
     }
+
+    [Fact]
+    public async Task Each_retry_waits_longer_and_then_the_message_is_set_aside()
+    {
+        var @event = OutboxEvent.From(await SubmitAsync());
+        await _publisher.PublishAsync(@event, default);
+
+        var times = new ConcurrentQueue<long>();
+        var seen = await ConsumeAsync(3, (_, _) =>
+        {
+            times.Enqueue(Environment.TickCount64);
+            return Task.FromResult(Delivery.Retry);
+        });
+
+        Assert.Equal([1, 2, 3], seen.Select(s => s.Message.Attempt));
+        var t = times.ToArray();
+        Assert.True(t[1] - t[0] >= 90 && t[2] - t[1] >= 390, $"esperó {t[1] - t[0]} y {t[2] - t[1]} ms");
+
+        var dead = await _rabbit.GetDeadAsync();
+        Assert.Equal(@event.Id.ToString(), dead!.BasicProperties.MessageId);
+        Assert.Equal("retries-exhausted", ReasonOf(dead));
+        Assert.Equal(@event.Payload, System.Text.Encoding.UTF8.GetString(dead.Body.Span));
+        Assert.Null(await _rabbit.GetDeadAsync());
+        Assert.Equal(0u, await _rabbit.ReadyAsync());
+    }
+
+    [Fact]
+    public async Task A_message_waiting_for_its_retry_does_not_hold_the_others()
+    {
+        var stuck = OutboxEvent.From(await SubmitAsync());
+        await _publisher.PublishAsync(stuck, default);
+        var healthy = new List<Transfer>();
+        for (var i = 0; i < 20; i++)
+        {
+            healthy.Add(await SubmitAsync());
+            await _publisher.PublishAsync(OutboxEvent.From(healthy[^1]), default);
+        }
+
+        var seen = await ConsumeAsync(23, (message, ct) => message.MessageId == stuck.Id.ToString()
+            ? Task.FromResult(Delivery.Retry)
+            : Settlement().HandleAsync(message, ct));
+
+        // Las 20 sanas terminan antes del último intento de la atorada.
+        Assert.Equal((stuck.Id.ToString(), 3), (seen[^1].Message.MessageId, seen[^1].Message.Attempt));
+        foreach (var transfer in healthy) await AssertMovedOnceAsync(transfer);
+    }
+
+    private static string ReasonOf(RabbitMQ.Client.BasicGetResult message) =>
+        System.Text.Encoding.UTF8.GetString((byte[])message.BasicProperties.Headers![RabbitMqConsumer.ReasonHeader]!);
 
     [Theory]
     [InlineData("esto no es json")]
@@ -147,8 +199,10 @@ public class ConsumerTests(PostgresFixture pg) : IClassFixture<PostgresFixture>,
         await _publisher.PublishAsync(
             new OutboxEvent(Guid.NewGuid(), OutboxEvent.Submitted, body, DateTimeOffset.UtcNow), default);
         var seen = Assert.Single(await ConsumeAsync(1, Settlement().HandleAsync));
-        Assert.Equal(Delivery.Discard, seen.Result);
+        Assert.Equal((Delivery.Discard, 1), (seen.Result, seen.Message.Attempt));
         Assert.Equal(0u, await _rabbit.ReadyAsync());
+        var dead = await _rabbit.GetDeadAsync();
+        Assert.Equal((body, "discarded"), (System.Text.Encoding.UTF8.GetString(dead!.Body.Span), ReasonOf(dead)));
     }
 
     [Fact]
@@ -168,7 +222,8 @@ public class ConsumerTests(PostgresFixture pg) : IClassFixture<PostgresFixture>,
             .UseSetting("ConnectionStrings:Engine", pg.ConnectionString)
             .UseSetting("ConnectionStrings:RabbitMq", _rabbit.Options.Uri.ToString())
             .UseSetting("RabbitMq:Exchange", _rabbit.Options.Exchange)
-            .UseSetting("RabbitMq:ProcessQueue", _rabbit.Options.ProcessQueue));
+            .UseSetting("RabbitMq:ProcessQueue", _rabbit.Options.ProcessQueue)
+            .UseSetting("RabbitMq:DeadLetterQueue", _rabbit.Options.DeadLetterQueue));
         _ = api.Services;
         Assert.DoesNotContain(api.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>(), s => s is SettlementWorker);
 

@@ -24,7 +24,8 @@ if (builder.Configuration.GetConnectionString("RabbitMq") is { Length: > 0 } rab
     options = options with
     {
         Exchange = builder.Configuration["RabbitMq:Exchange"] ?? options.Exchange,
-        ProcessQueue = builder.Configuration["RabbitMq:ProcessQueue"] ?? options.ProcessQueue
+        ProcessQueue = builder.Configuration["RabbitMq:ProcessQueue"] ?? options.ProcessQueue,
+        DeadLetterQueue = builder.Configuration["RabbitMq:DeadLetterQueue"] ?? options.DeadLetterQueue
     };
     builder.Services.AddSingleton<IEventPublisher>(_ => new RabbitMqPublisher(options));
     builder.Services.AddSingleton(new RabbitMqConsumer(options));
